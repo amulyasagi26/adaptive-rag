@@ -64,6 +64,16 @@ def main() -> None:
     parser.add_argument("--generation", action="store_true", help="Also run Qwen answer generation")
     args = parser.parse_args()
 
+    artifact_names = (
+        "indexes",
+        "retrieval_results.json",
+        "retrieval_results.csv",
+        "retrieval_summary.csv",
+        "generation_results.csv",
+    )
+    if any((args.output_dir / name).exists() for name in artifact_names):
+        parser.error("Output artifacts already exist; select a fresh --output-dir")
+
     args.output_dir.mkdir(parents=True, exist_ok=True)
     examples, documents = load_hotpotqa(sample_size=args.sample_size, seed=args.seed)
     print(f"Loaded {len(examples)} questions and {len(documents)} pooled documents")
@@ -86,6 +96,9 @@ def main() -> None:
     )
     router = AdaptiveRouter(
         fixed_retrievers, embedder, top_k=args.top_k, cost_weight=args.cost_weight
+    )
+    similarity_router = AdaptiveRouter(
+        fixed_retrievers, embedder, top_k=args.top_k, cost_weight=0.0
     )
 
     rows = []
@@ -116,6 +129,18 @@ def main() -> None:
                 (time.perf_counter() - start) * 1000,
                 "adaptive",
                 decision.chunk_size,
+            )
+        )
+
+        start = time.perf_counter()
+        similarity_decision = similarity_router.route(example.question)
+        rows.append(
+            retrieve_metrics(
+                example,
+                similarity_decision.results,
+                (time.perf_counter() - start) * 1000,
+                "adaptive_similarity_only",
+                similarity_decision.chunk_size,
             )
         )
 

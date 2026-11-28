@@ -46,3 +46,13 @@ def test_router_can_run_without_cost_penalty():
     )
 
     assert router.route("question").chunk_size == 512
+
+
+def test_router_without_cost_penalty_breaks_ties_by_smaller_chunk_size():
+    router = AdaptiveRouter(
+        {512: FakeRetriever(0.9, 10), 256: FakeRetriever(0.9, 1000)},
+        FakeEmbedder(),
+        cost_weight=0.0,
+    )
+
+    assert router.route("question").chunk_size == 256
