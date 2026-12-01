@@ -170,6 +170,10 @@ Generated FAISS indexes and associated metadata are stored in Google Drive and a
 
 `AdaptiveRouter` evaluates the available chunk-size indexes for a query and selects the index that maximizes retrieval confidence minus a configurable retrieved-token cost penalty. It is intentionally transparent and serves as a reproducible routing baseline rather than a trained policy.
 
+The similarity-only adaptive baseline is a zero-cost-weight ablation of the same router, used to isolate the effect of the token penalty. It sets `cost_weight=0.0` and selects the index with the highest top retrieval similarity score; ties favor the smaller chunk size. Both adaptive methods use the same 256-, 512-, and 1024-token indexes, embedding model, top-k, and retrieval evaluation metrics. Both search all candidate indexes before selecting a result. This baseline is not a reproduction of an external adaptive routing method.
+
+In the retrieval outputs, `adaptive` identifies the configurable cost-aware router and `adaptive_similarity_only` identifies the zero-weight baseline. Use a positive `--cost-weight` for the cost-aware comparison; its default is `0.0005`. Optional answer generation uses only the `adaptive` routing decision. Comparative experiments between the two adaptive methods remain pending.
+
 `semantic_chunking.py` provides embedding-based sentence-boundary chunking with a hard token limit. `QwenGenerator` in `generation.py` lazily loads `Qwen/Qwen2.5-1.5B-Instruct` and generates an answer from retrieved chunks. Both components avoid model loading during import, so they can be unit tested offline.
 
 The notebook implementation in `03_AI_Generation_&_Semantic_Chunking.ipynb` remains useful for Colab demonstrations, while the reusable source modules are the canonical implementation for new experiments.
@@ -177,10 +181,10 @@ The notebook implementation in `03_AI_Generation_&_Semantic_Chunking.ipynb` rema
 For a reproducible command-line run after installing `requirements.txt`, use:
 
 ```bash
-.venv311/bin/python scripts/run_adaptive_experiment.py --sample-size 50 --generation
+.venv311/bin/python scripts/run_adaptive_experiment.py --sample-size 50 --generation --output-dir results/adaptive_comparison_new
 ```
 
-The script writes fixed-index, semantic-index, adaptive-routing, retrieval-summary, and optional generation artifacts under `results/adaptive_experiment/`.
+Specify a fresh `--output-dir` for each run. The script rejects an output location containing its existing result files or index artifacts to protect earlier runs. It writes fixed-index, semantic-index, adaptive-routing, retrieval-summary, and optional generation artifacts in the chosen directory.
 
 ### Local CPU pilot results
 
@@ -235,7 +239,7 @@ The tests cover the local data schema, fixed and semantic chunk boundaries, sour
 
 An additional test verifies dictionary-based HotpotQA context parsing.
 
-Current local test results: 12 passed in both Python 3.11 and Python 3.14 environments.
+The similarity-only changes were tested in Google Colab on CPU with `faiss-cpu` 1.16.0: the targeted functionality tests passed (6 passed in 0.77 seconds), and the full regression suite passed (16 passed in 0.68 seconds). Local router unit tests also passed (3 passed in 0.12 seconds). The Colab checkout used base commit `8cc1d4f` with the three changed Python files transferred for testing.
 
 Model downloads, BGE-M3 inference, HotpotQA network loading, and FAISS persistence are not run automatically.
 
