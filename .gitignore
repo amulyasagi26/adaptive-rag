@@ -26,6 +26,14 @@ results/adaptive_generation_5/indexes/
 !results/adaptive_generation_50/*.json
 !results/adaptive_generation_50/*.csv
 results/adaptive_generation_50/indexes/
+!results/heldout_comparison_200/
+!results/heldout_comparison_200/*.json
+!results/heldout_comparison_200/*.csv
+results/heldout_comparison_200/indexes/
+!results/granularity_sensitivity_200/
+!results/granularity_sensitivity_200/*.json
+!results/granularity_sensitivity_200/*.csv
+results/granularity_sensitivity_200/indexes/
 *.faiss
 *.npy
 *.npz

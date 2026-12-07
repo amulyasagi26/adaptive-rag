@@ -36,6 +36,7 @@ class QwenGenerator:
         model_name: str = "Qwen/Qwen2.5-1.5B-Instruct",
         device: str | None = None,
         torch_dtype: Any | None = None,
+        revision: str | None = None,
     ) -> None:
         try:
             import torch
@@ -44,8 +45,8 @@ class QwenGenerator:
             raise ImportError("Install torch and transformers to use QwenGenerator") from exc
 
         self.model_name = model_name
-        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
-        load_kwargs: dict[str, Any] = {}
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name, revision=revision)
+        load_kwargs: dict[str, Any] = {"revision": revision}
         if torch_dtype is not None:
             load_kwargs["torch_dtype"] = torch_dtype
         if device == "auto":
@@ -81,4 +82,8 @@ class QwenGenerator:
             output_ids[len(input_ids) :]
             for input_ids, output_ids in zip(model_inputs.input_ids, generated)
         ]
+        self.last_generation_usage = {
+            "prompt_tokens": len(model_inputs.input_ids[0]),
+            "output_tokens": len(new_tokens[0]),
+        }
         return self.tokenizer.batch_decode(new_tokens, skip_special_tokens=True)[0].strip()

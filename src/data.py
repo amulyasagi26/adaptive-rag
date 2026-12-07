@@ -1,6 +1,7 @@
 ﻿"""HotpotQA loading and development-corpus preparation."""
 
 from dataclasses import dataclass
+from collections.abc import Collection
 from typing import Any
 
 
@@ -34,8 +35,10 @@ def parse_hotpot_record(record: dict[str, Any]) -> HotpotExample:
     labels = record.get("supporting_facts", {})
     if isinstance(labels, dict) and "title" in labels and "sent_id" in labels:
         supporting = [(str(title), int(index)) for title, index in zip(labels["title"], labels["sent_id"])]
-    else:
+    elif isinstance(labels, dict):
         supporting = [(str(title), int(index)) for title, indices in labels.items() for index in indices]
+    else:
+        supporting = [(str(title), int(index)) for title, index in labels]
     return HotpotExample(
         question_id=str(record.get("_id", record.get("id", ""))),
         question=str(record["question"]), answer=str(record["answer"]),
@@ -43,16 +46,40 @@ def parse_hotpot_record(record: dict[str, Any]) -> HotpotExample:
     )
 
 
-def load_hotpotqa(sample_size: int = 50, seed: int = 14, split: str = "train") -> tuple[list[HotpotExample], list[Document]]:
-    """Load a deterministic sample and return examples plus a pooled context corpus."""
+def load_hotpotqa(
+    sample_size: int = 50,
+    seed: int = 14,
+    split: str = "train",
+    exclude_question_ids: Collection[str] = (),
+) -> tuple[list[HotpotExample], list[Document]]:
+    """Load an exact deterministic sample and its pooled context corpus.
+
+    Exclusions allow calibration and evaluation to remain disjoint even when
+    both use the training split. Oversized requests fail instead of silently
+    changing the experiment size.
+    """
+    if sample_size <= 0:
+        raise ValueError("sample_size must be positive")
+    if split not in {"train", "validation"}:
+        raise ValueError("split must be train or validation (test has no labels)")
     try:
         from datasets import load_dataset
     except ImportError as exc:
         raise ImportError("Install datasets to load HotpotQA: python -m pip install datasets") from exc
     dataset = load_dataset("hotpotqa/hotpot_qa", "distractor", split=split)
-    sample_size = min(sample_size, len(dataset))
-    dataset = dataset.shuffle(seed=seed).select(range(sample_size))
-    examples = [parse_hotpot_record(row) for row in dataset]
+    excluded = set(exclude_question_ids)
+    examples = []
+    for row in dataset.shuffle(seed=seed):
+        example = parse_hotpot_record(row)
+        if example.question_id not in excluded:
+            examples.append(example)
+        if len(examples) == sample_size:
+            break
+    if len(examples) != sample_size:
+        raise ValueError(
+            f"Requested {sample_size} examples but only {len(examples)} are available "
+            f"in {split} after exclusions"
+        )
     pooled: dict[str, dict[str, Any]] = {}
     for example in examples:
         for context in example.contexts:

@@ -6,6 +6,51 @@ The research investigates whether adaptive chunk-size selection can improve the 
 
 This is a development baseline, not an official HotpotQA benchmark implementation. The initial sample is small and the corpus is a pooled, deduplicated collection of contexts attached to the selected questions. Answers and supporting-fact annotations are retained only as evaluation metadata and are never included in indexed text.
 
+The [research report](docs/final_report.md) explains the methods, measurements, and conclusions; the [related-work review](literature/related_work.md) distinguishes this heuristic from learned approaches such as MoG and SmartChunk. The controlled workflow below uses corrected sentence-coverage evaluation and separates cost-weight calibration from evaluation. The original pilot artifacts remain unchanged and are labeled historical below.
+
+## Controlled evaluation workflow
+
+Use Python 3.11 and `requirements-evaluation.txt` for the pinned evaluation environment. `requirements.txt` remains suitable for general development but permits newer package versions. After activating an environment, run:
+
+```bash
+python -m pip install -r requirements-evaluation.txt
+python scripts/run_adaptive_experiment.py \
+  --split validation \
+  --sample-size 200 \
+  --seed 14 \
+  --calibration-size 50 \
+  --chunk-sizes 256 512 1024 \
+  --retrieval-repeats 3 \
+  --generation \
+  --generation-sample-size 50 \
+  --output-dir results/heldout_comparison_200
+```
+
+Use a fresh output directory for each run. Calibration uses a separate training-question sample and its own pooled corpus, with question IDs kept disjoint from evaluation. The weight grid defaults to `0,0.0001,0.0005,0.001`; selection first maximizes mean supporting-fact recall, then minimizes mean retrieved tokens, then chooses the smaller weight. Including zero permits calibration to favor no token penalty. Evaluation labels do not select the weight.
+
+All six configurations share the evaluation corpus and top-five retrieval: three fixed indexes, the calibrated router, the zero-weight router, and semantic chunking. Generation compares all six on the same first 50 sampled evaluation IDs. The seed controls the shuffled sample; these are not the original dataset's first 50 records.
+
+Each retrieval method is warmed up and method order is randomized across questions and repetitions. Per-question retrieval latency is the median of the repetitions. Generation is warmed up and its method order randomized; its latency is measured separately. Model loading and index construction are excluded from query latency. Use `--device cpu --generation-device cpu` to force CPU execution, or `cuda` when supported. Omitting `--generation` runs retrieval alone.
+
+For an optional shorter-chunk sensitivity experiment, add `--chunk-sizes 64 128 256` and choose another output directory. To evaluate a specified penalty without calibration, use `--calibration-size 0 --cost-weight 0.0005`.
+
+| Artifact | Purpose |
+|---|---|
+| `run_manifest.json` | Configuration, provenance, sampled IDs, corpus statistics, and run status |
+| `calibration_results.json`, `.csv` | Training-only weight comparisons |
+| `calibration_summary.csv` | Weight selection evidence |
+| `retrieval_results.json`, `.csv` | Question-level retrieval measurements |
+| `retrieval_summary.csv` | Whole-method aggregates, including all routing decisions |
+| `generation_results.csv` | Answers, normalized scores, and generation measurements |
+| `generation_summary.csv` | Answer-quality and generation-cost summaries |
+| `indexes/` | Local FAISS files and chunk provenance |
+
+`method` identifies `fixed`, `adaptive`, `adaptive_similarity_only`, or `semantic`; `configuration` distinguishes fixed limits such as `fixed_256`. Router summaries aggregate all selected chunk sizes. Custom result directories are ignored by default; explicitly retain their JSON/CSV files when sharing a run, while leaving generated indexes excluded.
+
+Supporting-fact recall now requires full coverage of a labeled source sentence. Token fragments may jointly cover a sentence only within the same document variant. This prevents a small fragment from receiving credit for the entire fact. Historical metadata without token spans retains its original interpretation, so historical recall is not a measurement of this corrected criterion.
+
+Retrieved BGE-token counts measure context size. Qwen prompt/output counts characterize generation workload separately; neither is a monetary-cost estimate. Normalized exact match and token-F1 are local lexical metrics rather than the full official HotpotQA scoring protocol.
+
 ## Repository layout
 
 ```text
@@ -24,7 +69,10 @@ This is a development baseline, not an official HotpotQA benchmark implementatio
 │   ├── router.py         # Cost-aware routing across chunk-size indexes
 │   └── semantic_chunking.py # Embedding-based semantic chunking
 ├── tests/
+├── scripts/run_adaptive_experiment.py
+├── docs/final_report.md
 ├── literature/related_work.md
+├── requirements-evaluation.txt # Pinned evaluation dependencies
 ├── indexes/              # Local generated indexes; ignored by Git
 └── results/
     ├── fixed_size_retrieval_results.csv
@@ -88,7 +136,9 @@ The notebook prints the actual question, rank, similarity score, title, chunk ID
 
 For an offline smoke test, use `WhitespaceTokenizer` and synthetic embeddings from the tests. That checks parsing, chunk boundaries, and metadata without downloading anything.
 
-## Fixed-size retrieval experiments
+## Historical fixed-size retrieval experiments
+
+The results in this section were recorded before token-span coverage validation and the controlled timing protocol. Their recall values use the legacy sentence-coverage interpretation.
 
 The fixed-size retrieval experiments extend the original 512-token baseline by constructing and evaluating three separate FAISS indexes using chunk sizes of 256, 512, and 1024 tokens.
 
@@ -130,7 +180,7 @@ The 512-token and 1024-token configurations produced identical chunk contents be
 
 ### Evaluation metrics
 
-- Supporting-fact recall@5: The proportion of labeled supporting facts covered by the five retrieved chunks, based on source-sentence metadata.
+- Legacy supporting-fact recall@5: The proportion of labeled supporting facts credited by the earlier source-sentence-index metadata. A partial long-sentence fragment could receive full credit; new experiments use complete token-span coverage.
 - Retrieved token count: The total number of tokenizer tokens contained in the retrieved chunks.
 - Retrieval latency: The elapsed time required to embed the query and perform the FAISS similarity search.
 - Answer exact match and token-F1: Normalized answer-quality metrics available for the Qwen generation phase.
@@ -172,23 +222,23 @@ Generated FAISS indexes and associated metadata are stored in Google Drive and a
 
 The similarity-only adaptive baseline is a zero-cost-weight ablation of the same router, used to isolate the effect of the token penalty. It sets `cost_weight=0.0` and selects the index with the highest top retrieval similarity score; ties favor the smaller chunk size. Both adaptive methods use the same 256-, 512-, and 1024-token indexes, embedding model, top-k, and retrieval evaluation metrics. Both search all candidate indexes before selecting a result. This baseline is not a reproduction of an external adaptive routing method.
 
-In the retrieval outputs, `adaptive` identifies the configurable cost-aware router and `adaptive_similarity_only` identifies the zero-weight baseline. Use a positive `--cost-weight` for the cost-aware comparison; its default is `0.0005`. Optional answer generation uses only the `adaptive` routing decision. Comparative experiments between the two adaptive methods remain pending.
+In the retrieval outputs, `adaptive` identifies the configurable cost-aware router and `adaptive_similarity_only` identifies the zero-weight baseline. With calibration enabled, the training-only weight selection determines the adaptive penalty and may select zero. With calibration disabled, `--cost-weight` specifies the penalty and defaults to `0.0005`. The controlled runner evaluates answer generation for all configurations on the same question subset.
 
 `semantic_chunking.py` provides embedding-based sentence-boundary chunking with a hard token limit. `QwenGenerator` in `generation.py` lazily loads `Qwen/Qwen2.5-1.5B-Instruct` and generates an answer from retrieved chunks. Both components avoid model loading during import, so they can be unit tested offline.
 
-The notebook implementation in `03_AI_Generation_&_Semantic_Chunking.ipynb` remains useful for Colab demonstrations, while the reusable source modules are the canonical implementation for new experiments.
+The notebook implementation in `03_AI_Generation_&_Semantic_Chunking.ipynb` remains useful for Colab demonstrations. Its saved outputs document the historical workflow. The reusable source modules and command-line runner are the canonical implementation for the corrected evaluation; rerunning a notebook can change its legacy outputs.
 
 For a reproducible command-line run after installing `requirements.txt`, use:
 
 ```bash
-.venv311/bin/python scripts/run_adaptive_experiment.py --sample-size 50 --generation --output-dir results/adaptive_comparison_new
+python scripts/run_adaptive_experiment.py --split validation --sample-size 50 --generation --output-dir results/adaptive_comparison_new
 ```
 
 Specify a fresh `--output-dir` for each run. The script rejects an output location containing its existing result files or index artifacts to protect earlier runs. It writes fixed-index, semantic-index, adaptive-routing, retrieval-summary, and optional generation artifacts in the chosen directory.
 
-### Local CPU pilot results
+### Historical local CPU pilot results
 
-The command-line runner was executed on the deterministic 50-question sample with BGE-M3 on CPU. These results are a reproducible pilot, not an official HotpotQA benchmark:
+The earlier command-line runner was executed on the deterministic 50-question training sample with BGE-M3 on CPU. These historical results use legacy sentence-coverage metadata and preliminary timing:
 
 | Method | Questions | Supporting-fact recall@5 | Mean retrieved tokens | Mean retrieval latency (ms) |
 |---|---:|---:|---:|---:|
@@ -198,7 +248,7 @@ The command-line runner was executed on the deterministic 50-question sample wit
 | Adaptive | 50 | 0.925 | 595.06 | 82.00 |
 | Semantic | 50 | 0.780 | 166.76 | 82.06 |
 
-The adaptive router selected 256-token retrieval for 49 questions and 512-token retrieval for one question. Semantic chunking used substantially fewer retrieved tokens in this pilot but had lower supporting-fact recall.
+The adaptive router selected 256-token retrieval for 49 questions and 512-token retrieval for one question. Its mean token reduction relative to fixed 256 was only 0.14 tokens, approximately 0.024%. Semantic chunking used substantially fewer retrieved tokens in this pilot but had lower legacy supporting-fact recall.
 
 A 50-question Qwen generation run was also executed using the adaptive retrieval context:
 
@@ -239,7 +289,7 @@ The tests cover the local data schema, fixed and semantic chunk boundaries, sour
 
 An additional test verifies dictionary-based HotpotQA context parsing.
 
-The similarity-only changes were tested in Google Colab on CPU with `faiss-cpu` 1.16.0: the targeted functionality tests passed (6 passed in 0.77 seconds), and the full regression suite passed (16 passed in 0.68 seconds). Local router unit tests also passed (3 passed in 0.12 seconds). The Colab checkout used base commit `8cc1d4f` with the three changed Python files transferred for testing.
+Historical verification of the similarity-only changes used Google Colab CPU with `faiss-cpu` 1.16.0: targeted tests passed (6 passed), the then-current suite passed (16 passed), and local router tests passed (3 passed). The Colab checkout used base commit `8cc1d4f` with three changed Python files transferred for testing. Run the command above to verify the expanded current suite, which also covers complete-sentence coverage and the controlled experiment workflow.
 
 Model downloads, BGE-M3 inference, HotpotQA network loading, and FAISS persistence are not run automatically.
 
@@ -247,16 +297,14 @@ Model downloads, BGE-M3 inference, HotpotQA network loading, and FAISS persisten
 
 - The sample seed, model name, chunk sizes, top-k, and corpus policy are recorded in the notebooks.
 - The corpus is pooled from distractor contexts for the sampled questions; this must be reported alongside any result.
-- The experiments use a small 50-question development sample and are not an official HotpotQA benchmark.
-- The 512-token and 1024-token configurations produced identical chunk contents, limiting the comparison between these two configurations.
+- Historical experiments use a 50-question development sample; the controlled workflow supports larger held-out samples. Neither protocol is an official HotpotQA benchmark.
+- The 512-token and 1024-token configurations produced identical chunk contents in the original pilot. New runs record corpus and index statistics to assess this limitation.
 - Supporting-fact recall measures evidence coverage and does not directly measure generated answer accuracy.
 - Retrieved token count is used as a proxy for context cost rather than actual monetary cost.
-- Retrieval latency measurements are preliminary and may be influenced by the execution environment and fixed evaluation order.
+- Historical latency measurements used a fixed evaluation order. The controlled protocol warms up methods, randomizes order, and repeats retrieval timings; results still describe the measured machine and workload.
 - The original notebook outputs were generated using the temporary compatibility fixes. The reusable source modules are covered by local unit tests, but the model-heavy notebooks must still be rerun in Colab after dependency or model changes.
-- The adaptive router is a transparent score/cost heuristic, not a learned policy; its cost weight must be calibrated on held-out data. It probes all candidate indexes, so its current objective optimizes retrieved-context cost rather than router compute latency.
+- The adaptive router is a transparent score/cost heuristic, not a learned policy. Its weight is selected on calibration data separate from evaluation. It probes all candidate indexes, so its objective penalizes retrieved-context size rather than router compute latency.
 
-## Next steps
+## Interpretation and research scope
 
-- Evaluate whether a larger or revised document corpus provides more meaningful differences between chunk-size configurations.
-- Calibrate the router cost weight on held-out data and consider a cheaper first-stage router if compute latency must also be reduced.
-- Repeat the Qwen evaluation on a held-out sample before making final answer-quality claims.
+A positive adaptive advantage is a hypothesis. Equivalent or worse results remain valid research outcomes and must be considered alongside recall and answer quality. A held-out split separates calibration from evaluation but does not remove the sampled-corpus constraint. Longer-document datasets, learned routing, and a cheaper first-stage selector are extensions beyond the present heuristic comparison, not prerequisites for reporting its measured outcome.

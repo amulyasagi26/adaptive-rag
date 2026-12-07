@@ -64,6 +64,7 @@ def _split_long_sentence(
                 token_count=len(ids),
                 source_sentence_indices=(sentence_index,),
                 source_question_ids=document.source_question_ids,
+                source_sentence_spans=((sentence_index, start, start + len(ids), len(token_ids)),),
             )
         )
         chunk_number += 1
@@ -117,6 +118,10 @@ def semantic_chunk_document(
                 token_count=current_tokens,
                 source_sentence_indices=tuple(current_indices),
                 source_question_ids=document.source_question_ids,
+                source_sentence_spans=tuple(
+                    (index, 0, len(token_ids[index]), len(token_ids[index]))
+                    for index in current_indices
+                ),
             )
         )
         chunk_number += 1
