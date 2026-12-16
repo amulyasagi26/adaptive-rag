@@ -74,6 +74,33 @@ The router selected 256 tokens for 49 questions and 512 tokens for one. Its mean
 
 A separate adaptive-only generation pilot on the same 50 development questions recorded normalized exact match of 0.280 and token-F1 of 0.426. These measurements establish generation functionality but do not compare answer quality across retrieval methods. [Generation results](../results/adaptive_generation_50/generation_results.csv).
 
+## Held-out retrieval results
+
+The controlled run sampled 200 validation questions and used 50 disjoint
+training questions for calibration. Calibration selected \(\lambda=0.001\): all
+four candidate weights had the same mean recall (0.8583), while 0.001 had the
+lowest mean retrieved-token count. The held-out retrieval results were:
+
+| Configuration | Supporting-fact recall@5 | Mean retrieved tokens | Mean retrieval latency (ms) |
+|---|---:|---:|---:|
+| Fixed 256 | 0.9133 | 592.93 | 94.76 |
+| Fixed 512 | 0.9133 | 617.39 | 96.00 |
+| Fixed 1024 | 0.9133 | 617.96 | 94.70 |
+| Adaptive, \(\lambda=0.001\) | 0.9133 | 592.19 | 95.58 |
+| Similarity-only adaptive | 0.9133 | 595.47 | 95.97 |
+| Semantic | 0.7118 | 166.56 | 97.38 |
+
+All fixed and adaptive configurations achieved the same measured recall. The
+cost-aware router used 0.74 fewer retrieved tokens than fixed 256, a reduction
+of 0.125%, and 3.28 fewer than similarity-only routing, a reduction of 0.551%.
+Its mean retrieval latency was 0.82 ms higher than fixed 256. These differences
+show that the penalty influenced routing, but the context reduction relative to
+the strongest fixed baseline was negligible. Semantic chunking reduced context
+substantially at the cost of a 0.2015 absolute recall decrease. [Run
+manifest](../results/heldout_comparison_200/run_manifest.json), [calibration
+summary](../results/heldout_comparison_200/calibration_summary.csv), [retrieval
+summary](../results/heldout_comparison_200/retrieval_summary.csv).
+
 ## Limitations
 
 The sampled, pooled distractor corpus is substantially smaller and more constrained than full-Wikipedia retrieval. Even a held-out question sample does not establish performance on unseen domains or an independently assembled corpus. Short source passages may also make large candidate limits indistinguishable; corpus size alone does not guarantee greater granularity diversity.
@@ -84,7 +111,7 @@ The generation model is small, its prompt is fixed, and lexical answer metrics a
 
 ## Conclusion
 
-The project provides an inspectable RAG experiment with fixed and semantic segmentation, two routing variants, grounded generation, and sentence-level evidence evaluation. The historical pilot demonstrates the pipeline while showing that adaptive routing can collapse to the smallest fixed option. The appropriate research conclusion depends on the measured quality–context trade-off: equivalent or worse adaptive performance is a valid result and should not be recast as a successful optimization.
+The project provides an inspectable RAG experiment with fixed and semantic segmentation, two routing variants, grounded generation, and sentence-level evidence evaluation. The held-out retrieval experiment found equal evidence recall for the fixed and adaptive configurations, but only a 0.125% context reduction for cost-aware routing relative to fixed 256. This does not support a practically meaningful adaptive advantage under the tested corpus and candidate sizes. Semantic chunking produced a real context reduction but did not preserve evidence recall. Equivalent or worse adaptive performance is a valid result and should not be recast as a successful optimization.
 
 ## References
 

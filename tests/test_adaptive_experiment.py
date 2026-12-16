@@ -1,5 +1,6 @@
 import json
 import sys
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import numpy as np
@@ -149,3 +150,22 @@ def test_cost_weight_selection_prioritizes_recall_then_tokens_then_smaller_weigh
 
     assert selected == 0.2
     assert set(summary["cost_weight"]) == set(configurations)
+
+
+def test_saved_contexts_restore_each_adaptive_chunk_size(tmp_path):
+    output_dir = tmp_path / "run"
+    rows = []
+    for size in (256, 512):
+        chunk = Chunk("shared-id", "d", "Page", f"context {size}", size, (0,), ())
+        metadata = output_dir / "indexes" / f"fixed_{size}" / "metadata.json"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text(json.dumps([asdict(chunk)]), encoding="utf-8")
+        rows.append({
+            "question_id": f"q{size}", "configuration": "adaptive", "chunk_size": size,
+            "retrieved_chunk_ids": ["shared-id"], "similarity_scores": [0.5],
+        })
+
+    contexts = experiment.load_saved_contexts(output_dir, rows)
+
+    assert contexts[("q256", "adaptive")][0]["chunk"].text == "context 256"
+    assert contexts[("q512", "adaptive")][0]["chunk"].text == "context 512"
