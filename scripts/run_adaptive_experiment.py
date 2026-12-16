@@ -6,6 +6,7 @@ loading is expensive; retrieval artifacts are saved before optional generation.
 """
 
 import argparse
+import gc
 import hashlib
 import importlib.metadata
 import json
@@ -21,7 +22,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.chunking import chunk_documents
+from src.chunking import Chunk, chunk_documents
 from src.data import load_hotpotqa
 from src.embeddings import BGEEmbedder
 from src.evaluation import answer_exact_match, answer_token_f1, retrieved_token_count, supporting_fact_recall
@@ -121,6 +122,89 @@ def save_generation(output_dir, rows):
     summary.to_csv(output_dir / "generation_summary.csv", index=False)
 
 
+def load_saved_contexts(output_dir, retrieval_rows):
+    """Reconstruct retrieved results without loading FAISS or the embedder."""
+    def index_name(row):
+        if row["configuration"] == "semantic":
+            return "semantic"
+        if row["configuration"].startswith("adaptive"):
+            return f"fixed_{int(row['chunk_size'])}"
+        return row["configuration"]
+
+    chunks_by_index = {}
+    for name in {index_name(row) for row in retrieval_rows}:
+        metadata_path = output_dir / "indexes" / name / "metadata.json"
+        if not metadata_path.is_file():
+            raise ValueError(f"Missing saved chunk metadata: {metadata_path}")
+        raw_chunks = json.loads(metadata_path.read_text(encoding="utf-8"))
+        chunks_by_index[name] = {
+            value["chunk_id"]: Chunk(**value) for value in raw_chunks
+        }
+
+    contexts = {}
+    for row in retrieval_rows:
+        configuration = row["configuration"]
+        chunks = chunks_by_index[index_name(row)]
+        chunk_ids, scores = row["retrieved_chunk_ids"], row["similarity_scores"]
+        if len(chunk_ids) != len(scores):
+            raise ValueError("Saved retrieval chunk IDs and scores have different lengths")
+        try:
+            contexts[(row["question_id"], configuration)] = [
+                {"score": float(score), "chunk": chunks[chunk_id]}
+                for chunk_id, score in zip(chunk_ids, scores)
+            ]
+        except KeyError as exc:
+            raise ValueError(f"Saved retrieval references unknown chunk {exc.args[0]!r}") from exc
+    return contexts
+
+
+def generate_answers(args, examples, methods, retrieval_rows, retrieved_contexts, manifest, manifest_path):
+    """Generate missing question/configuration pairs and checkpoint each result."""
+    generator = QwenGenerator(device=args.resolved_generation_device)
+    manifest["generation_model"], manifest["status"] = model_metadata(generator), "generating"
+    write_json(manifest_path, manifest)
+    generator.generate_answer(examples[0].question,
+                              retrieved_contexts[(examples[0].question_id, methods[0])],
+                              max_new_tokens=args.max_new_tokens)
+    by_key = {(row["question_id"], row["configuration"]): row for row in retrieval_rows}
+    generation_path = args.output_dir / "generation_results.csv"
+    generation_rows = (pd.read_csv(generation_path).to_dict("records")
+                       if generation_path.is_file() else [])
+    completed = {(row["question_id"], row["configuration"]) for row in generation_rows}
+    if len(completed) != len(generation_rows):
+        raise ValueError("Saved generation results contain duplicate question/configuration pairs")
+    generation_rng = random.Random(args.seed + 2)
+    for index, example in enumerate(examples, start=1):
+        print(f"Generation {index}/{len(examples)}", flush=True)
+        for configuration in generation_rng.sample(methods, len(methods)):
+            key = (example.question_id, configuration)
+            if key in completed:
+                continue
+            results, row = retrieved_contexts[key], by_key[key]
+            prompt = generator.tokenizer.apply_chat_template(
+                build_generation_prompt(example.question, results), tokenize=False, add_generation_prompt=True)
+            prompt_tokens = len(generator.tokenizer.encode(prompt, add_special_tokens=True))
+            synchronize(args.resolved_generation_device)
+            start = time.perf_counter()
+            answer = generator.generate_answer(example.question, results, max_new_tokens=args.max_new_tokens)
+            synchronize(args.resolved_generation_device)
+            latency = (time.perf_counter() - start) * 1000
+            output_tokens = len(generator.tokenizer.encode(answer, add_special_tokens=False))
+            generation_rows.append({
+                "question_id": example.question_id, "question": example.question,
+                "method": row["method"], "configuration": configuration, "chunk_size": row["chunk_size"],
+                "generated_answer": answer, "ground_truth": example.answer,
+                "answer_exact_match": answer_exact_match(answer, example.answer),
+                "answer_token_f1": answer_token_f1(answer, example.answer),
+                "retrieved_tokens": row["retrieved_tokens"], "prompt_tokens": prompt_tokens,
+                "output_tokens": output_tokens, "total_generation_tokens": prompt_tokens + output_tokens,
+                "retrieval_latency_ms": row["retrieval_latency_ms"], "generation_latency_ms": latency,
+                "end_to_end_latency_ms": row["retrieval_latency_ms"] + latency})
+            completed.add(key)
+            save_generation(args.output_dir, generation_rows)
+    manifest["generation_rows"] = len(generation_rows)
+
+
 def resolve_device(requested):
     import torch
     if requested == "cuda" and not torch.cuda.is_available():
@@ -183,6 +267,8 @@ def parse_args():
     parser.add_argument("--generation-sample-size", type=int, help="Generate for the first N sampled evaluation IDs")
     parser.add_argument("--output-dir", type=Path, default=Path("results/adaptive_experiment"))
     parser.add_argument("--generation", action="store_true", help="Generate answers for every method")
+    parser.add_argument("--resume-generation", action="store_true",
+                        help="Resume an interrupted generation phase from --output-dir")
     args = parser.parse_args()
     for name in ("sample_size", "top_k", "retrieval_repeats", "semantic_max_tokens", "max_new_tokens"):
         if getattr(args, name) <= 0:
@@ -207,8 +293,12 @@ def parse_args():
         parser.error("--cost-weights must be finite and non-negative")
     if not 0 <= args.semantic_threshold <= 1:
         parser.error("--semantic-threshold must be between 0 and 1")
-    if args.output_dir.exists() and (not args.output_dir.is_dir() or any(args.output_dir.iterdir())):
+    if args.resume_generation and not args.generation:
+        parser.error("--resume-generation requires --generation")
+    if args.output_dir.exists() and (not args.output_dir.is_dir() or any(args.output_dir.iterdir())) and not args.resume_generation:
         parser.error("Output artifacts already exist; select a fresh --output-dir")
+    if args.resume_generation and not args.output_dir.is_dir():
+        parser.error("--resume-generation requires an existing --output-dir")
     try:
         args.resolved_device = resolve_device(args.device)
         args.resolved_generation_device = resolve_device(args.generation_device) if args.generation else None
@@ -217,8 +307,47 @@ def parse_args():
     return args
 
 
+def resume_generation(args):
+    manifest_path = args.output_dir / "run_manifest.json"
+    retrieval_path = args.output_dir / "retrieval_results.json"
+    if not manifest_path.is_file() or not retrieval_path.is_file():
+        raise ValueError("Resume requires run_manifest.json and retrieval_results.json")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest.get("status") not in {"retrieval_complete", "generating"}:
+        raise ValueError(f"Cannot resume a run with status {manifest.get('status')!r}")
+    saved = manifest["arguments"]
+    saved_generation_size = saved.get("generation_sample_size") or saved["sample_size"]
+    generation_size = args.generation_sample_size or saved_generation_size
+    if generation_size > saved_generation_size:
+        raise ValueError("Resume generation size cannot exceed the saved generation cohort")
+    examples, _ = load_hotpotqa(sample_size=saved["sample_size"], seed=saved["seed"], split=saved["split"])
+    examples = examples[:generation_size]
+    expected_ids = manifest["dataset"]["generation_question_ids"][:generation_size]
+    if [example.question_id for example in examples] != expected_ids:
+        raise ValueError("Loaded generation questions do not match the saved manifest")
+    manifest["arguments"]["generation_sample_size"] = generation_size
+    manifest["dataset"]["generation_question_ids"] = expected_ids
+    generation_path = args.output_dir / "generation_results.csv"
+    if generation_path.is_file():
+        completed_ids = set(pd.read_csv(generation_path)["question_id"])
+        if not completed_ids.issubset(expected_ids):
+            raise ValueError("Saved generation results extend beyond the requested resume cohort")
+    args.seed = saved["seed"]
+    args.max_new_tokens = saved["max_new_tokens"]
+    retrieval_rows = json.loads(retrieval_path.read_text(encoding="utf-8"))
+    methods = list(dict.fromkeys(row["configuration"] for row in retrieval_rows))
+    contexts = load_saved_contexts(args.output_dir, retrieval_rows)
+    generate_answers(args, examples, methods, retrieval_rows, contexts, manifest, manifest_path)
+    manifest["status"] = "complete"
+    manifest["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
+    write_json(manifest_path, manifest)
+
+
 def main() -> None:
     args = parse_args()
+    if args.resume_generation:
+        resume_generation(args)
+        return
     examples, documents = load_hotpotqa(sample_size=args.sample_size, seed=args.seed, split=args.split)
     eval_ids = [example.question_id for example in examples]
     calibration_examples, calibration_documents = (load_hotpotqa(
@@ -330,40 +459,13 @@ def main() -> None:
     print(retrieval_summary(rows).to_string(index=False), flush=True)
 
     if args.generation:
-        generator = QwenGenerator(device=args.resolved_generation_device)
-        manifest["generation_model"], manifest["status"] = model_metadata(generator), "generating"
-        write_json(manifest_path, manifest)
-        generator.generate_answer(examples[0].question, retrieved_contexts[(eval_ids[0], methods[0])],
-                                  max_new_tokens=args.max_new_tokens)
-        by_key = {(row["question_id"], row["configuration"]): row for row in rows}
-        generation_rows = []
-        generation_rng = random.Random(args.seed + 2)
-        for index, example in enumerate(generation_examples, start=1):
-            print(f"Generation {index}/{len(generation_examples)}", flush=True)
-            for configuration in generation_rng.sample(methods, len(methods)):
-                results = retrieved_contexts[(example.question_id, configuration)]
-                row = by_key[(example.question_id, configuration)]
-                prompt = generator.tokenizer.apply_chat_template(
-                    build_generation_prompt(example.question, results), tokenize=False, add_generation_prompt=True)
-                prompt_tokens = len(generator.tokenizer.encode(prompt, add_special_tokens=True))
-                synchronize(args.resolved_generation_device)
-                start = time.perf_counter()
-                answer = generator.generate_answer(example.question, results, max_new_tokens=args.max_new_tokens)
-                synchronize(args.resolved_generation_device)
-                latency = (time.perf_counter() - start) * 1000
-                output_tokens = len(generator.tokenizer.encode(answer, add_special_tokens=False))
-                generation_rows.append({
-                    "question_id": example.question_id, "question": example.question,
-                    "method": row["method"], "configuration": configuration, "chunk_size": row["chunk_size"],
-                    "generated_answer": answer, "ground_truth": example.answer,
-                    "answer_exact_match": answer_exact_match(answer, example.answer),
-                    "answer_token_f1": answer_token_f1(answer, example.answer),
-                    "retrieved_tokens": row["retrieved_tokens"], "prompt_tokens": prompt_tokens,
-                    "output_tokens": output_tokens, "total_generation_tokens": prompt_tokens + output_tokens,
-                    "retrieval_latency_ms": row["retrieval_latency_ms"], "generation_latency_ms": latency,
-                    "end_to_end_latency_ms": row["retrieval_latency_ms"] + latency})
-                save_generation(args.output_dir, generation_rows)
-        manifest["generation_rows"] = len(generation_rows)
+        # Generation only needs the checkpointed rows and retrieved contexts.
+        # Release BGE-M3 and the FAISS-backed retrievers before loading Qwen so
+        # memory-constrained machines do not page both model stacks at once.
+        del routers, fixed_retrievers, semantic_retriever, semantic_chunks
+        del embedder, retrieve, fixed_indexes
+        gc.collect()
+        generate_answers(args, generation_examples, methods, rows, retrieved_contexts, manifest, manifest_path)
     manifest["status"] = "complete"
     manifest["completed_at_utc"] = datetime.now(timezone.utc).isoformat()
     write_json(manifest_path, manifest)

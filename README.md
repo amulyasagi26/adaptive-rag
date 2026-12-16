@@ -236,6 +236,25 @@ python scripts/run_adaptive_experiment.py --split validation --sample-size 50 --
 
 Specify a fresh `--output-dir` for each run. The script rejects an output location containing its existing result files or index artifacts to protect earlier runs. It writes fixed-index, semantic-index, adaptive-routing, retrieval-summary, and optional generation artifacts in the chosen directory.
 
+If generation is interrupted after retrieval has completed, resume from its last
+saved question/method pair without rebuilding indexes or repeating finished
+answers:
+
+```bash
+python scripts/run_adaptive_experiment.py \
+  --generation \
+  --resume-generation \
+  --generation-sample-size 25 \
+  --output-dir results/heldout_comparison_200
+```
+
+Omit `--generation-sample-size` to retain the original cohort. A smaller value
+can shorten an interrupted run when no completed rows fall outside that cohort.
+Resume mode validates the saved manifest and sampled question IDs, reconstructs
+the retrieved contexts from index metadata, and keeps the original seed and
+generation limit. It is accepted only for runs whose manifest status is
+`retrieval_complete` or `generating`.
+
 ### Historical local CPU pilot results
 
 The earlier command-line runner was executed on the deterministic 50-question training sample with BGE-M3 on CPU. These historical results use legacy sentence-coverage metadata and preliminary timing:

@@ -2,6 +2,58 @@
 
 Team 14 · CSC 803 research project
 
+## Executive summary
+
+Retrieval-augmented generation (RAG) improves language-model answers by first
+finding relevant source material and then supplying it as context. The amount
+and shape of that context matters: chunks that are too small can separate
+related evidence, while chunks that are too large can add distraction and
+increase generation cost.
+
+This project tests whether a query-dependent router can choose among 256-,
+512-, and 1024-token indexes more effectively than using one fixed chunk size.
+It also compares semantic chunking, which forms chunks around changes in
+sentence meaning. The complete system covers dataset preparation, provenance-
+preserving chunking, BGE-M3 embeddings, FAISS retrieval, adaptive routing,
+grounded Qwen generation, evaluation, checkpoint recovery, and reproducible
+result export.
+
+The controlled evaluation used 50 training questions for cost-weight
+calibration and 200 held-out HotpotQA validation questions for retrieval.
+Generation was evaluated on 25 of those questions across all six methods,
+producing 150 answers. The main findings are:
+
+- Fixed-size and adaptive retrieval all achieved 0.9133 supporting-fact
+  recall@5.
+- Cost-aware routing reduced retrieved context by only 0.125% relative to the
+  strongest fixed baseline, fixed 256.
+- Fixed 256 and both adaptive variants achieved the same generation exact
+  match (0.20) and token-F1 (0.3054) on the generation cohort.
+- Semantic chunking used 71.9% fewer retrieved tokens than fixed 256 and earned
+  the strongest generation scores, but its full-set supporting-fact recall was
+  substantially lower (0.7118).
+
+The central conclusion is therefore negative but useful: under this corpus,
+retrieval depth, and set of chunk sizes, adaptive routing added complexity
+without delivering a practically meaningful advantage over fixed 256.
+
+## Project at a glance
+
+| Item | Implementation |
+|---|---|
+| Task | Multi-hop question answering with retrieved evidence |
+| Dataset | HotpotQA distractor configuration |
+| Evaluation corpus | 1,977 pooled documents and 8,337 sentences |
+| Embeddings | BAAI/bge-m3, normalized dense vectors |
+| Vector search | FAISS IndexFlatIP, top 5 chunks |
+| Fixed chunk limits | 256, 512, and 1024 BGE tokens |
+| Semantic chunking | Sentence similarity threshold 0.7, maximum 512 tokens |
+| Router | Top similarity minus calibrated retrieved-token penalty |
+| Generator | Qwen/Qwen2.5-1.5B-Instruct, deterministic decoding |
+| Retrieval evaluation | 200 held-out questions, three timing repetitions |
+| Generation evaluation | 25 held-out questions × 6 methods = 150 answers |
+| Final status | Complete; 32 automated tests passing |
+
 ## Abstract
 
 This project investigates whether query-dependent retrieval granularity can reduce the amount of context supplied to a language model while preserving evidence coverage and answer quality. It implements fixed-size and semantic chunking, dense retrieval, and a transparent router that balances retrieval similarity against retrieved token count. The cost-aware router is compared with a zero-penalty version of the same rule. The original 50-question development pilot established a working retrieval and generation pipeline, but offered almost no advantage over the best fixed-size baseline. The evaluation protocol therefore separates cost-weight calibration from evaluation, checks sentence coverage precisely, and measures answer quality across retrieval methods. The research question concerns an empirical quality–context trade-off; a benefit from adaptive routing is not assumed.
@@ -11,6 +63,58 @@ This project investigates whether query-dependent retrieval granularity can redu
 For a fixed question set, embedding model, and retrieval depth, does selecting a chunk-size index per query preserve supporting evidence and generated-answer quality while reducing retrieved tokens relative to fixed-size retrieval? A second question is whether a token penalty improves on similarity-only routing. Semantic chunking provides a comparison based on content boundaries rather than selecting among fixed token limits.
 
 Context size and latency are different objectives. Reducing retrieved tokens can shorten a generation prompt, but the router searches every candidate index. It therefore incurs retrieval work that a fixed-index method does not. Neither token reduction nor local execution time is a direct measure of monetary savings.
+
+## System design
+
+The pipeline is organized as a sequence of independently testable stages:
+
+```text
+HotpotQA questions and contexts
+             │
+             ▼
+Document pooling and deduplication
+             │
+             ├───────────────┬────────────────┐
+             ▼               ▼                ▼
+      Fixed 256 chunks  Fixed 512 chunks  Fixed 1024 chunks
+             │               │                │
+             └───────────────┼────────────────┘
+                             │
+               BGE-M3 embeddings + FAISS indexes
+                             │
+Question ──► query embedding ├──► fixed retrieval baselines
+                             ├──► similarity-only router
+                             └──► cost-aware router
+
+Documents ─► sentence embeddings ─► semantic chunks ─► semantic FAISS index
+
+Selected top-5 chunks ─► grounded Qwen prompt ─► generated answer
+          │                                      │
+          └──► evidence recall and tokens        └──► exact match and F1
+```
+
+All methods use the same questions, pooled evaluation corpus, embedding model,
+retrieval depth, and answer prompt. This isolates segmentation and routing as
+the primary experimental variables.
+
+### Repository components
+
+| Component | Responsibility |
+|---|---|
+| `src/data.py` | Load deterministic HotpotQA samples and build pooled documents |
+| `src/chunking.py` | Create fixed-size chunks with sentence and token-span provenance |
+| `src/semantic_chunking.py` | Create embedding-based chunks with a hard size limit |
+| `src/embeddings.py` | Lazily load BGE-M3 and encode chunks or questions |
+| `src/retrieval.py` | Build, save, and search FAISS indexes |
+| `src/router.py` | Compare candidate indexes using the adaptive objective |
+| `src/generation.py` | Build grounded prompts and generate deterministic Qwen answers |
+| `src/evaluation.py` | Measure evidence coverage, token use, exact match, and token-F1 |
+| `scripts/run_adaptive_experiment.py` | Run calibration, retrieval, generation, checkpointing, and export |
+
+The experiment runner checkpoints retrieval and generation artifacts
+incrementally. An interrupted generation run can reconstruct its contexts from
+saved metadata, skip completed question-method pairs, and resume without
+rebuilding the indexes.
 
 ## Dataset and experimental setting
 
@@ -74,6 +178,131 @@ The router selected 256 tokens for 49 questions and 512 tokens for one. Its mean
 
 A separate adaptive-only generation pilot on the same 50 development questions recorded normalized exact match of 0.280 and token-F1 of 0.426. These measurements establish generation functionality but do not compare answer quality across retrieval methods. [Generation results](../results/adaptive_generation_50/generation_results.csv).
 
+## Held-out retrieval results
+
+The controlled run sampled 200 validation questions and used 50 disjoint
+training questions for calibration. Calibration selected \(\lambda=0.001\): all
+four candidate weights had the same mean recall (0.8583), while 0.001 had the
+lowest mean retrieved-token count. The held-out retrieval results were:
+
+| Configuration | Supporting-fact recall@5 | Mean retrieved tokens | Mean retrieval latency (ms) |
+|---|---:|---:|---:|
+| Fixed 256 | 0.9133 | 592.93 | 94.76 |
+| Fixed 512 | 0.9133 | 617.39 | 96.00 |
+| Fixed 1024 | 0.9133 | 617.96 | 94.70 |
+| Adaptive, \(\lambda=0.001\) | 0.9133 | 592.19 | 95.58 |
+| Similarity-only adaptive | 0.9133 | 595.47 | 95.97 |
+| Semantic | 0.7118 | 166.56 | 97.38 |
+
+All fixed and adaptive configurations achieved the same measured recall. The
+cost-aware router used 0.74 fewer retrieved tokens than fixed 256, a reduction
+of 0.125%, and 3.28 fewer than similarity-only routing, a reduction of 0.551%.
+Its mean retrieval latency was 0.82 ms higher than fixed 256. These differences
+show that the penalty influenced routing, but the context reduction relative to
+the strongest fixed baseline was negligible. Semantic chunking reduced context
+substantially at the cost of a 0.2015 absolute recall decrease. [Run
+manifest](../results/heldout_comparison_200/run_manifest.json), [calibration
+summary](../results/heldout_comparison_200/calibration_summary.csv), [retrieval
+summary](../results/heldout_comparison_200/retrieval_summary.csv).
+
+### Held-out generation results
+
+Generation was evaluated on the first 25 questions in the held-out sample,
+producing 150 answers across the six configurations. The shortened cohort was
+chosen to keep the CPU-only experiment tractable; it is adequate for a pipeline
+comparison but too small to support fine-grained significance claims.
+
+| Configuration | Exact match | Token-F1 | Mean prompt tokens | Mean generation latency (ms) |
+|---|---:|---:|---:|---:|
+| Fixed 256 | 0.20 | 0.3054 | 715.28 | 24,678 |
+| Fixed 512 | 0.16 | 0.2677 | 730.44 | 30,802 |
+| Fixed 1024 | 0.16 | 0.2681 | 734.56 | 32,975 |
+| Adaptive, \(\lambda=0.001\) | 0.20 | 0.3054 | 715.28 | 27,001 |
+| Similarity-only adaptive | 0.20 | 0.3054 | 715.28 | 30,369 |
+| Semantic | 0.36 | 0.4237 | 280.00 | 13,154 |
+
+The fixed-256 and both adaptive configurations produced the same aggregate
+answer scores and mean prompt length on this cohort, providing no downstream
+quality advantage for routing. Semantic retrieval had lower evidence recall on
+the full retrieval set but achieved the strongest lexical answer scores and the
+shortest prompts on these 25 questions. This result may reflect removal of
+distracting context, cohort variance, or metric sensitivity; it should be
+treated as a promising observation rather than a general conclusion. [Generation
+summary](../results/heldout_comparison_200/generation_summary.csv), [question-level
+generation results](../results/heldout_comparison_200/generation_results.csv).
+
+## Interpretation
+
+### Why adaptive routing did not win
+
+The candidate indexes were often more similar than their nominal limits imply.
+Many HotpotQA documents are short enough to fit within 256 or 512 tokens, so a
+larger limit does not necessarily create a meaningfully different chunk. The
+calibrated penalty moved the router toward smaller contexts, but fixed 256 was
+already close to the best attainable point in this candidate set. Searching
+all three indexes therefore added routing work while saving less than one token
+per query on average relative to fixed 256.
+
+### Why semantic chunking remains interesting
+
+Semantic chunks were much smaller and produced shorter generation prompts.
+They also delivered the best answer metrics on the 25-question generation
+cohort. At the same time, they missed more annotated supporting facts across
+the full retrieval evaluation. One plausible explanation is that concise
+context reduced distraction for questions where the necessary answer remained
+available, while other questions lost one part of their multi-hop evidence.
+This quality-versus-coverage tension deserves a larger follow-up experiment;
+the current generation cohort is too small to resolve it conclusively.
+
+### Practical recommendation
+
+For this exact setup, fixed 256 is the best default. It matches adaptive recall
+and generation quality, uses nearly the same number of context tokens as the
+cost-aware router, and requires only one index search. Semantic chunking is the
+more promising research direction, provided future work improves evidence
+coverage before optimizing answer generation.
+
+## Reproducibility
+
+The controlled experiment can be reproduced with Python 3.11 and the pinned
+evaluation dependencies:
+
+```bash
+python -m pip install -r requirements-evaluation.txt
+python scripts/run_adaptive_experiment.py \
+  --split validation \
+  --sample-size 200 \
+  --seed 14 \
+  --calibration-size 50 \
+  --chunk-sizes 256 512 1024 \
+  --retrieval-repeats 3 \
+  --generation \
+  --generation-sample-size 25 \
+  --output-dir results/heldout_comparison_new
+```
+
+The runner requires a fresh output directory for a new experiment. Its
+manifest records arguments, package versions, source hashes, model metadata,
+question IDs, corpus statistics, and completion status. Generated FAISS binary
+indexes remain local, while the committed JSON and CSV artifacts contain the
+evidence needed to inspect the reported results.
+
+The implementation is covered by 32 offline automated tests spanning data
+parsing, fixed and semantic chunking, provenance, FAISS retrieval, routing,
+generation prompts, evaluation metrics, batching, artifact protection, and
+checkpoint reconstruction.
+
+## Deliverables
+
+- Reusable implementation under [`src/`](../src/)
+- Controlled experiment runner at
+  [`scripts/run_adaptive_experiment.py`](../scripts/run_adaptive_experiment.py)
+- Final held-out artifacts under
+  [`results/heldout_comparison_200/`](../results/heldout_comparison_200/)
+- Historical notebooks under [`notebooks/`](../notebooks/)
+- Related-work analysis in [`literature/related_work.md`](../literature/related_work.md)
+- Automated verification under [`tests/`](../tests/)
+
 ## Limitations
 
 The sampled, pooled distractor corpus is substantially smaller and more constrained than full-Wikipedia retrieval. Even a held-out question sample does not establish performance on unseen domains or an independently assembled corpus. Short source passages may also make large candidate limits indistinguishable; corpus size alone does not guarantee greater granularity diversity.
@@ -84,7 +313,7 @@ The generation model is small, its prompt is fixed, and lexical answer metrics a
 
 ## Conclusion
 
-The project provides an inspectable RAG experiment with fixed and semantic segmentation, two routing variants, grounded generation, and sentence-level evidence evaluation. The historical pilot demonstrates the pipeline while showing that adaptive routing can collapse to the smallest fixed option. The appropriate research conclusion depends on the measured quality–context trade-off: equivalent or worse adaptive performance is a valid result and should not be recast as a successful optimization.
+The project provides an inspectable RAG experiment with fixed and semantic segmentation, two routing variants, grounded generation, and sentence-level evidence evaluation. The held-out retrieval experiment found equal evidence recall for the fixed and adaptive configurations, but only a 0.125% context reduction for cost-aware routing relative to fixed 256. The 25-question generation comparison likewise found no answer-quality improvement from routing. Together, these results do not support a practically meaningful adaptive advantage under the tested corpus and candidate sizes. Semantic chunking produced a real context reduction and stronger generation scores on the smaller generation cohort, but did not preserve supporting-fact recall across the full retrieval set. Equivalent or worse adaptive performance is a valid result and should not be recast as a successful optimization.
 
 ## References
 
