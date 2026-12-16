@@ -244,9 +244,12 @@ answers:
 python scripts/run_adaptive_experiment.py \
   --generation \
   --resume-generation \
+  --generation-sample-size 25 \
   --output-dir results/heldout_comparison_200
 ```
 
+Omit `--generation-sample-size` to retain the original cohort. A smaller value
+can shorten an interrupted run when no completed rows fall outside that cohort.
 Resume mode validates the saved manifest and sampled question IDs, reconstructs
 the retrieved contexts from index metadata, and keeps the original seed and
 generation limit. It is accepted only for runs whose manifest status is

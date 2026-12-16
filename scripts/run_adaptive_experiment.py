@@ -316,12 +316,22 @@ def resume_generation(args):
     if manifest.get("status") not in {"retrieval_complete", "generating"}:
         raise ValueError(f"Cannot resume a run with status {manifest.get('status')!r}")
     saved = manifest["arguments"]
-    generation_size = saved.get("generation_sample_size") or saved["sample_size"]
+    saved_generation_size = saved.get("generation_sample_size") or saved["sample_size"]
+    generation_size = args.generation_sample_size or saved_generation_size
+    if generation_size > saved_generation_size:
+        raise ValueError("Resume generation size cannot exceed the saved generation cohort")
     examples, _ = load_hotpotqa(sample_size=saved["sample_size"], seed=saved["seed"], split=saved["split"])
     examples = examples[:generation_size]
-    expected_ids = manifest["dataset"]["generation_question_ids"]
+    expected_ids = manifest["dataset"]["generation_question_ids"][:generation_size]
     if [example.question_id for example in examples] != expected_ids:
         raise ValueError("Loaded generation questions do not match the saved manifest")
+    manifest["arguments"]["generation_sample_size"] = generation_size
+    manifest["dataset"]["generation_question_ids"] = expected_ids
+    generation_path = args.output_dir / "generation_results.csv"
+    if generation_path.is_file():
+        completed_ids = set(pd.read_csv(generation_path)["question_id"])
+        if not completed_ids.issubset(expected_ids):
+            raise ValueError("Saved generation results extend beyond the requested resume cohort")
     args.seed = saved["seed"]
     args.max_new_tokens = saved["max_new_tokens"]
     retrieval_rows = json.loads(retrieval_path.read_text(encoding="utf-8"))

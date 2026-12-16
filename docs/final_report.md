@@ -101,6 +101,32 @@ manifest](../results/heldout_comparison_200/run_manifest.json), [calibration
 summary](../results/heldout_comparison_200/calibration_summary.csv), [retrieval
 summary](../results/heldout_comparison_200/retrieval_summary.csv).
 
+### Held-out generation results
+
+Generation was evaluated on the first 25 questions in the held-out sample,
+producing 150 answers across the six configurations. The shortened cohort was
+chosen to keep the CPU-only experiment tractable; it is adequate for a pipeline
+comparison but too small to support fine-grained significance claims.
+
+| Configuration | Exact match | Token-F1 | Mean prompt tokens | Mean generation latency (ms) |
+|---|---:|---:|---:|---:|
+| Fixed 256 | 0.20 | 0.3054 | 715.28 | 24,678 |
+| Fixed 512 | 0.16 | 0.2677 | 730.44 | 30,802 |
+| Fixed 1024 | 0.16 | 0.2681 | 734.56 | 32,975 |
+| Adaptive, \(\lambda=0.001\) | 0.20 | 0.3054 | 715.28 | 27,001 |
+| Similarity-only adaptive | 0.20 | 0.3054 | 715.28 | 30,369 |
+| Semantic | 0.36 | 0.4237 | 280.00 | 13,154 |
+
+The fixed-256 and both adaptive configurations produced the same aggregate
+answer scores and mean prompt length on this cohort, providing no downstream
+quality advantage for routing. Semantic retrieval had lower evidence recall on
+the full retrieval set but achieved the strongest lexical answer scores and the
+shortest prompts on these 25 questions. This result may reflect removal of
+distracting context, cohort variance, or metric sensitivity; it should be
+treated as a promising observation rather than a general conclusion. [Generation
+summary](../results/heldout_comparison_200/generation_summary.csv), [question-level
+generation results](../results/heldout_comparison_200/generation_results.csv).
+
 ## Limitations
 
 The sampled, pooled distractor corpus is substantially smaller and more constrained than full-Wikipedia retrieval. Even a held-out question sample does not establish performance on unseen domains or an independently assembled corpus. Short source passages may also make large candidate limits indistinguishable; corpus size alone does not guarantee greater granularity diversity.
@@ -111,7 +137,7 @@ The generation model is small, its prompt is fixed, and lexical answer metrics a
 
 ## Conclusion
 
-The project provides an inspectable RAG experiment with fixed and semantic segmentation, two routing variants, grounded generation, and sentence-level evidence evaluation. The held-out retrieval experiment found equal evidence recall for the fixed and adaptive configurations, but only a 0.125% context reduction for cost-aware routing relative to fixed 256. This does not support a practically meaningful adaptive advantage under the tested corpus and candidate sizes. Semantic chunking produced a real context reduction but did not preserve evidence recall. Equivalent or worse adaptive performance is a valid result and should not be recast as a successful optimization.
+The project provides an inspectable RAG experiment with fixed and semantic segmentation, two routing variants, grounded generation, and sentence-level evidence evaluation. The held-out retrieval experiment found equal evidence recall for the fixed and adaptive configurations, but only a 0.125% context reduction for cost-aware routing relative to fixed 256. The 25-question generation comparison likewise found no answer-quality improvement from routing. Together, these results do not support a practically meaningful adaptive advantage under the tested corpus and candidate sizes. Semantic chunking produced a real context reduction and stronger generation scores on the smaller generation cohort, but did not preserve supporting-fact recall across the full retrieval set. Equivalent or worse adaptive performance is a valid result and should not be recast as a successful optimization.
 
 ## References
 

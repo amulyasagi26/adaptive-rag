@@ -1,6 +1,6 @@
 {
   "started_at_utc": "2026-12-16T05:38:19.850987+00:00",
-  "status": "generating",
+  "status": "complete",
   "arguments": {
     "sample_size": 200,
     "split": "validation",
@@ -25,7 +25,7 @@
     "device": "auto",
     "generation_device": "auto",
     "max_new_tokens": 150,
-    "generation_sample_size": 50,
+    "generation_sample_size": 25,
     "output_dir": "results/heldout_comparison_200",
     "generation": true,
     "resolved_device": "cpu",
@@ -338,32 +338,7 @@
       "5abb14d85542996cc5e49f92",
       "5a90206155429933b8a20481",
       "5abd920e55429924427fd05d",
-      "5ae09b7055429906c02daae4",
-      "5a78daf855429970f5fffdae",
-      "5a72334755429971e9dc934c",
-      "5a8ece2e5542995085b37497",
-      "5ac4fbe255429924173fb53b",
-      "5ae2fca555429928c423958a",
-      "5ae4bb1255429913cc2044e7",
-      "5ab2bc80554299194fa934d7",
-      "5a88364c5542994846c1ce2e",
-      "5a8fb65d5542997ba9cb32fa",
-      "5ae2c509554299492dc91c68",
-      "5ac160af5542994d76dccdfa",
-      "5a8777395542996e4f3087f3",
-      "5add47085542997545bbbd13",
-      "5addb0335542995b365fab5e",
-      "5adfed5e55429942ec259b92",
-      "5a75ac415542992d0ec05fdb",
-      "5abcf14f55429959677d6b5b",
-      "5ae16ea85542990adbacf790",
-      "5ab3a84b554299233954ff7b",
-      "5a77d2d25542992a6e59dfe2",
-      "5a87f3cb5542994846c1ce03",
-      "5a8708ba55429960ec39b701",
-      "5a8c78a8554299585d9e36bc",
-      "5a774c0155429966f1a36ce2",
-      "5ac270e05542992f1f2b38c9"
+      "5ae09b7055429906c02daae4"
     ]
   },
   "measurement": {
@@ -452,5 +427,7 @@
     "model_id": "Qwen/Qwen2.5-1.5B-Instruct",
     "resolved_revision": null,
     "device": "cpu"
-  }
+  },
+  "generation_rows": 150,
+  "completed_at_utc": "2026-12-16T18:51:10.653514+00:00"
 }
